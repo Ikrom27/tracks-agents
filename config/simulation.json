@@ -1,0 +1,55 @@
+{
+  "tick_interval_ms": 400,
+  "max_speed": 10,
+  "platoon_fuel_saving": 0.18,
+  "leader_payment_per_tick": 2.0,
+  "negotiation_interval_ticks": 3,
+  "merge_distance": 12,
+  "merge_speed_boost": 1.35,
+  "merge_speed_reduce": 0.75,
+  "agents": [
+    {
+      "id": "Truck_1",
+      "start_node": "A",
+      "speed_min": 4,
+      "speed_max": 7,
+      "wallet": 100,
+      "initial_cargo": {"from": "A", "to": "G"}
+    },
+    {
+      "id": "Truck_2",
+      "start_node": "C",
+      "speed_min": 4,
+      "speed_max": 7,
+      "wallet": 100,
+      "initial_cargo": {"from": "C", "to": "G"}
+    },
+    {
+      "id": "Truck_3",
+      "start_node": "E",
+      "speed_min": 3,
+      "speed_max": 6,
+      "wallet": 120,
+      "initial_cargo": {"from": "M", "to": "H"}
+    },
+    {
+      "id": "Truck_4",
+      "start_node": "G",
+      "speed_min": 5,
+      "speed_max": 8,
+      "wallet": 100,
+      "initial_cargo": {"from": "K", "to": "J"}
+    },
+    {
+      "id": "Truck_5",
+      "start_node": "D",
+      "speed_min": 4,
+      "speed_max": 7,
+      "wallet": 110,
+      "initial_cargo": {"from": "L", "to": "I"}
+    }
+  ],
+  "cargo_reward_base": 50,
+  "cargo_nodes_pool": ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"],
+  "cargo_hub_bias": 0.55
+}
