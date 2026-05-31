@@ -54,6 +54,8 @@ stop_previous() {
   pkill -f "${ROOT}/src/services" 2>/dev/null || true
   pkill -f "${ROOT}/src/agents/run_agent" 2>/dev/null || true
   pkill -f "${ROOT}/src/gui/app" 2>/dev/null || true
+  pkill -f "run_agent.py.*Truck_" 2>/dev/null || true
+  pkill -f "simulator.py" 2>/dev/null || true
   sleep 1
   free_port 8001
   free_port 8090

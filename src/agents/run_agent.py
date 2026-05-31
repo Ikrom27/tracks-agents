@@ -86,6 +86,7 @@ def main() -> None:
                     truck.receive_message(msg)
         if routing_key.startswith("cargo.new."):
             if routing_key.endswith(args.agent_id) or data.get("agent_id") == args.agent_id:
+                print(f"[{args.agent_id}] новый груз {data.get('from_node')}→{data.get('to_node')}", flush=True)
                 truck.apply_cargo_assignment(data)
         if routing_key.startswith("agent.state.") and truck.platoon_partner:
             partner_id = routing_key.split(".")[-1]

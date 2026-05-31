@@ -42,8 +42,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   #speed-val { color: #e94560; font-weight: 700; min-width: 48px; }
   .spur-node { fill: #1a3a2a; stroke: #2ecc71; }
   main { display: flex; flex: 1; overflow: hidden; }
-  #canvas-wrap { flex: 1; position: relative; }
-  svg { width: 100%; height: 100%; background: #1a1a2e; }
+  #canvas-wrap { flex: 1; position: relative; min-height: 0; }
+  #graph, #trucks-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #trucks-svg { pointer-events: none; background: transparent; }
   #sidebar { width: 280px; background: #16213e; border-left: 1px solid #2d3748;
              overflow-y: auto; padding: 12px; }
   #tick { font-size: 18px; font-weight: 700; color: #e94560; margin-bottom: 12px; }
@@ -55,6 +56,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .node-circle { fill: #16213e; stroke: #0f3460; stroke-width: 2; }
   .node-text   { fill: #e94560; font-size: 14px; font-weight: bold; text-anchor: middle; dominant-baseline: central; }
   .road        { stroke: #4a5568; stroke-width: 2; }
+  #graph { background: #1a1a2e; }
   .platoon-line { stroke-width: 1; stroke-dasharray: 4 4; opacity: 0.7; }
   .truck { transition: none; }
   footer { padding: 6px 20px; background: #1a1a2e; border-top: 1px solid #2d3748;
@@ -76,13 +78,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
 </header>
 <main>
-  <div id="canvas-wrap"><svg id="graph" viewBox="0 0 820 620"></svg></div>
+  <div id="canvas-wrap">
+    <svg id="graph" viewBox="0 0 820 620" preserveAspectRatio="xMidYMid meet"></svg>
+    <svg id="trucks-svg" viewBox="0 0 820 620" preserveAspectRatio="xMidYMid meet">
+      <g id="trucks"></g>
+    </svg>
+  </div>
   <div id="sidebar">
     <div id="tick">Такт: —</div>
     <div id="agents"></div>
   </div>
 </main>
-<footer>60 FPS интерполяция · опрос Redis ~250 мс · Квадраты = грузовики</footer>
+<footer>60 FPS · опрос Redis каждый такт (400 мс) · Квадраты = грузовики</footer>
 <script>
 const COLORS = {
   Truck_1:'#e74c3c', Truck_2:'#3498db', Truck_3:'#2ecc71',
@@ -93,13 +100,13 @@ const STATE_RU = {
   IN_PLATOON:'Колонна', PREPARING_SPLIT:'Расформирование', ARRIVED:'Доставка'
 };
 const SPUR_NODES = new Set(['K','L','M']);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TICK_MS = 400;
 let graphData = null;
-let simSpeed = 1;
-/** id -> { wx, wy, snap } — мировые координаты + последний снимок для экстраполяции */
-let agentRender = {};
-let lastPollMs = performance.now();
 let simSpeedMult = 1;
-const TICK_SEC = 0.4;
+let lastPollMs = performance.now();
+let agentsLive = {};
+const truckEls = {};
 
 function worldOnEdge(layout, ef, et, prog, len) {
   const t = Math.min(1, Math.max(0, prog / Math.max(len, 1)));
@@ -108,68 +115,97 @@ function worldOnEdge(layout, ef, et, prog, len) {
   return [x1 + (x2-x1)*t, y1 + (y2-y1)*t];
 }
 
-function agentWorldXY(snap, layout, dtSec) {
+function xyFromSnap(snap, layout, extraMs) {
   if (snap.edge_from && snap.edge_to && snap.edge_length > 0) {
+    const spd = Number(snap.speed) || 0;
+    let prog = snap.edge_progress + spd * (extraMs / 1000) * simSpeedMult / (TICK_MS / 1000);
+    let ef = snap.edge_from, et = snap.edge_to, len = snap.edge_length;
     const roads = graphData ? graphData.graph : {};
-    let ef = snap.edge_from, et = snap.edge_to;
-    let len = snap.edge_length;
-    let prog = snap.edge_progress + (snap.speed || 0) * dtSec * simSpeedMult / TICK_SEC;
     const route = snap.route || [];
     while (prog >= len && route.length > 1) {
       prog -= len;
       const i = route.indexOf(ef);
       if (i < 0 || i + 1 >= route.length) { prog = len; break; }
-      const node = route[i + 1];
-      if (node !== et) { ef = route[i]; et = node; len = snap.edge_length; prog = len; break; }
-      if (i + 2 >= route.length) return layout[node] || worldOnEdge(layout, ef, et, len, len);
-      ef = node;
+      if (route[i + 1] !== et) { prog = len; break; }
+      if (i + 2 >= route.length) return layout[route[i + 1]] || worldOnEdge(layout, ef, et, len, len);
+      ef = route[i + 1];
       et = route[i + 2];
       len = (roads[ef] && roads[ef][et]) ? roads[ef][et] : len;
     }
     prog = Math.min(Math.max(0, prog), len);
     return worldOnEdge(layout, ef, et, prog, len);
   }
-  if (snap.position && snap.position.length === 2) return snap.position;
-  return [0, 0];
+  if (snap.position && snap.position.length >= 2) {
+    return [snap.position[0], snap.position[1]];
+  }
+  return null;
 }
 
-function lerp(a, b, t) { return a + (b - a) * t; }
+function ensureTruckEl(id) {
+  if (truckEls[id]) return truckEls[id];
+  const root = document.getElementById('trucks');
+  if (!root) return null;
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('data-id', id);
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('width', '20');
+  rect.setAttribute('height', '20');
+  rect.setAttribute('rx', '2');
+  rect.setAttribute('stroke', 'white');
+  rect.setAttribute('stroke-width', '2');
+  const label = document.createElementNS(SVG_NS, 'text');
+  label.setAttribute('font-size', '10');
+  label.setAttribute('font-weight', 'bold');
+  label.setAttribute('text-anchor', 'middle');
+  label.textContent = id.replace('Truck_','T');
+  g.appendChild(rect);
+  g.appendChild(label);
+  root.appendChild(g);
+  truckEls[id] = { g, rect, label };
+  return truckEls[id];
+}
 
 function animateFrame(now) {
   if (!graphData) { requestAnimationFrame(animateFrame); return; }
   const layout = graphData.layout;
-  const dyn = document.getElementById('dynamic');
-  if (!dyn) { requestAnimationFrame(animateFrame); return; }
-  const dtSec = Math.min(0.5, (now - lastPollMs) / 1000);
-  dyn.innerHTML = '';
-  for (const [id, r] of Object.entries(agentRender)) {
-    const snap = r.snap;
-    if (!snap) continue;
-    const [twx, twy] = agentWorldXY(snap, layout, dtSec);
-    const jump = Math.hypot(twx - r.wx, twy - r.wy);
-    if (jump > 55) { r.wx = twx; r.wy = twy; }
-    else {
-      r.wx = lerp(r.wx, twx, 0.18);
-      r.wy = lerp(r.wy, twy, 0.18);
+  for (const [id, a] of Object.entries(agentsLive)) {
+    const from = xyFromSnap(a.fromSnap, layout, 0);
+    const to = xyFromSnap(a.toSnap, layout, 0);
+    if (!from || !to) continue;
+    const span = Math.max(80, a.t1 - a.t0);
+    const u = Math.min(1, (now - a.t0) / span);
+    let wx = from[0] + (to[0] - from[0]) * u;
+    let wy = from[1] + (to[1] - from[1]) * u;
+    if (now > a.t1) {
+      const extra = xyFromSnap(a.toSnap, layout, now - a.t1);
+      if (extra) { wx = extra[0]; wy = extra[1]; }
     }
-    const [x, y] = scale(r.wx, r.wy, layout);
+    const [tx, ty] = scale(wx, wy, layout);
+    if (a.sx == null) { a.sx = tx; a.sy = ty; }
+    else {
+      a.sx += (tx - a.sx) * 0.55;
+      a.sy += (ty - a.sy) * 0.55;
+    }
+    const el = ensureTruckEl(id);
+    if (!el) continue;
     const color = COLORS[id] || '#fff';
-    dyn.innerHTML += `<rect class="truck" x="${x-10}" y="${y-10}" width="20" height="20"
-      fill="${color}" stroke="white" stroke-width="2" rx="2"/>`;
-    dyn.innerHTML += `<text x="${x}" y="${y-16}" fill="${color}" font-size="10"
-      font-weight="bold" text-anchor="middle">${id.replace('Truck_','T')}</text>`;
-    const partnerId = snap.platoon_partner;
-    if (partnerId && agentRender[partnerId]) {
-      const p = agentRender[partnerId];
-      const [px, py] = scale(p.wx, p.wy, layout);
-      dyn.innerHTML += `<line class="platoon-line" x1="${x}" y1="${y}" x2="${px}" y2="${py}" stroke="${color}"/>`;
+    el.rect.setAttribute('x', a.sx - 10);
+    el.rect.setAttribute('y', a.sy - 10);
+    el.rect.setAttribute('fill', color);
+    el.label.setAttribute('x', a.sx);
+    el.label.setAttribute('y', a.sy - 16);
+    el.label.setAttribute('fill', color);
+  }
+  for (const id of Object.keys(truckEls)) {
+    if (!agentsLive[id]) {
+      truckEls[id].g.remove();
+      delete truckEls[id];
     }
   }
   requestAnimationFrame(animateFrame);
 }
 
 async function setSpeed(mult) {
-  simSpeed = mult;
   document.getElementById('speed-val').textContent = mult + '×';
   document.querySelectorAll('.speed-bar button').forEach(b => b.classList.remove('active'));
   const btn = document.getElementById('btn-' + mult);
@@ -212,23 +248,26 @@ function drawGraph(g) {
     svg.innerHTML += `<circle class="${cls}" cx="${x}" cy="${y}" r="${isSpur?14:18}"/>`;
     svg.innerHTML += `<text class="node-text" x="${x}" y="${y}">${node}</text>`;
   }
-  svg.innerHTML += '<g id="dynamic"></g>';
 }
 
 function syncAgents(agents) {
   if (!graphData) return;
-  const layout = graphData.layout;
+  const now = performance.now();
   for (const [id, snap] of Object.entries(agents)) {
-    const [wx, wy] = agentWorldXY(snap, layout, 0);
-    if (!agentRender[id]) {
-      agentRender[id] = { wx, wy, snap };
+    if (!agentsLive[id]) {
+      agentsLive[id] = { fromSnap: snap, toSnap: snap, t0: now, t1: now, sx: null, sy: null };
     } else {
-      agentRender[id].snap = snap;
+      const a = agentsLive[id];
+      a.fromSnap = a.toSnap;
+      a.toSnap = snap;
+      a.t0 = a.t1;
+      a.t1 = now;
     }
   }
-  for (const id of Object.keys(agentRender)) {
-    if (!agents[id]) delete agentRender[id];
+  for (const id of Object.keys(agentsLive)) {
+    if (!agents[id]) delete agentsLive[id];
   }
+  lastPollMs = now;
 }
 
 function updateSidebar(tick, agents, speedMult) {
@@ -267,7 +306,7 @@ async function init() {
   graphData = await r.json();
   drawGraph(graphData);
   requestAnimationFrame(animateFrame);
-  setInterval(refresh, 250);
+  setInterval(refresh, 400);
   refresh();
 }
 init();
@@ -297,7 +336,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path == "/" or self.path == "/index.html":
-            self._send(200, DASHBOARD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(DASHBOARD_HTML.encode("utf-8"))))
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.end_headers()
+            self.wfile.write(DASHBOARD_HTML.encode("utf-8"))
         elif self.path == "/api/graph":
             body = json.dumps(self.graph, ensure_ascii=False).encode("utf-8")
             self._send(200, body, "application/json; charset=utf-8")

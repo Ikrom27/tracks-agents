@@ -81,7 +81,6 @@ class TruckAgent:
 
     def assign_cargo(self, cargo: Cargo) -> None:
         self.cargo = cargo
-        # Сохраняем текущую позицию; телепорт только если агент «нигде»
         if self.nav.current_edge:
             start = self.nav.current_edge[0]
         elif self.nav.current_node:
@@ -90,11 +89,14 @@ class TruckAgent:
             start = cargo.from_node
             self.nav.set_position_at_node(start)
         self.nav.plan_route(start, cargo.to_node)
-        if self.nav.current_edge is None and self.state != AgentState.ARRIVED:
+        if self.nav.current_edge is None:
             self.nav.start_first_edge()
         self._clear_platoon()
-        if self.state != AgentState.ARRIVED:
-            self.state = AgentState.MOVING_SOLO if self.nav.current_edge else AgentState.IDLE
+        self.state = AgentState.MOVING_SOLO if self.nav.current_edge else AgentState.IDLE
+        print(
+            f"[CARGO] {self.id} tick={self.tick} новый маршрут {start}→{cargo.to_node}",
+            flush=True,
+        )
 
     def _clear_platoon(self) -> None:
         self.platoon_partner = None
@@ -120,8 +122,14 @@ class TruckAgent:
             return
 
         if self.state == AgentState.ARRIVED:
-            self._publish_snapshot()
-            return
+            # Новый груз мог прийти между тактами — возобновляем движение
+            if self.nav.current_edge is None and self.nav.route:
+                self.nav.start_first_edge()
+            if self.nav.current_edge:
+                self.state = AgentState.MOVING_SOLO
+            else:
+                self._publish_snapshot()
+                return
 
         interval = self.sim_config.get("negotiation_interval_ticks", 3)
         if tick > 0 and tick % interval == 0:

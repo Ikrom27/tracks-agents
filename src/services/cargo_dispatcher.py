@@ -61,16 +61,23 @@ def main() -> None:
     broker = MessageBroker()
 
     def on_service(_routing_key: str, data: dict) -> None:
-        msg = AgentMessage.from_dict(data)
+        try:
+            msg = AgentMessage.from_dict(data)
+        except (TypeError, KeyError) as exc:
+            print(f"[CargoDispatcher] bad message: {exc}", flush=True)
+            return
         if msg.content.get("event") != "CARGO_DELIVERED":
             return
         from_node = msg.content.get("to_node", random.choice(pool))
         cargo = random_cargo(msg.sender, pool, base_reward, from_node, hub_nodes, spur_nodes, bias)
         broker.publish(f"cargo.new.{msg.sender}", cargo)
-        print(f"[CargoDispatcher] {msg.sender}: {cargo['from_node']} → {cargo['to_node']}")
+        print(
+            f"[CargoDispatcher] {msg.sender}: {cargo['from_node']} → {cargo['to_node']}",
+            flush=True,
+        )
 
     broker.subscribe(["service.cargo_dispatcher"], on_service, queue_name="cargo_dispatcher")
-    print("[CargoDispatcher] Готов (хабы + тупики K/L/M)")
+    print("[CargoDispatcher] Готов (хабы + тупики K/L/M)", flush=True)
     try:
         broker.start_consuming()
     except KeyboardInterrupt:
